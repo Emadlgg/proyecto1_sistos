@@ -79,10 +79,3 @@ OK|200|Operación exitosa
 ERROR|404|Usuario no encontrado
 ```
 
-La definición completa del protocolo se encuentra en `docs/protocolo.pdf`.
-
-## Integrantes
-
-- [Nombre 1]
-- [Nombre 2]
-- [Nombre 3]
