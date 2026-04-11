@@ -82,15 +82,16 @@ static void remove_client(int slot) {
 static void handle_register(int slot, const char *username, const char *ip) {
     pthread_mutex_lock(&clients_mutex);
 
-    if (username_exists(username) || ip_exists(ip)) {
+    if (username_exists(username)) {
         pthread_mutex_unlock(&clients_mutex);
-        send_msg(clients[slot].socket, "ERROR|401|Nombre o IP ya registrados\n");
+        send_msg(clients[slot].socket, "ERROR|401|Nombre de usuario ya registrado\n");
         remove_client(slot);
         return;
     }
 
     strncpy(clients[slot].username, username, USERNAME_SIZE - 1);
-    strncpy(clients[slot].ip, ip, INET_ADDRSTRLEN - 1);
+    /* Nota: la IP ya fue almacenada en clients[slot].ip durante accept(),
+       no se vuelve a copiar aquí para evitar strncpy sobre sí mismo (UB). */
     clients[slot].status        = STATUS_ACTIVE;
     clients[slot].last_activity = time(NULL);
     clients[slot].active        = 1;
