@@ -33,6 +33,15 @@
  * ========================================================================= */
 #define BUFFER_SIZE 1024
 #define USERNAME_SIZE 64
+#define INPUT_SIZE 1024
+#define PACKET_SIZE (INPUT_SIZE + USERNAME_SIZE + 128)
+
+/* Sanitiza el input del usuario reemplazando '|' para no romper el protocolo */
+static void sanitize_input(char *s) {
+  for (; *s; s++) {
+    if (*s == '|') *s = ' ';
+  }
+}
 
 /* =========================================================================
  * ESTADO GLOBAL COMPARTIDO ENTRE HILOS
@@ -74,46 +83,16 @@ static void net_send(const char *msg) {
  * Rúbrica req. 4: antes de imprimir, borra la línea actual con \r\033[K
  *                 y luego vuelve a dibujar el prompt.
  * ========================================================================= */
-static void *receiver_thread(void *arg) {
-  (void)arg; /* no se usa el argumento */
+static void process_server_message(char *msg) {
+  char tmp[BUFFER_SIZE];
+  strncpy(tmp, msg, BUFFER_SIZE - 1);
+  char *saveptr = NULL;
+  char *type = strtok_r(tmp, "|", &saveptr);
 
-  char buf[BUFFER_SIZE];
+  if (!type) return;
 
-  while (g_running) {
-
-    /* --- Req. 2: recv() bloqueante, loop infinito en el hilo receptor --- */
-    memset(buf, 0, BUFFER_SIZE);
-    int bytes = recv(g_socket, buf, BUFFER_SIZE - 1, 0);
-
-    if (bytes <= 0) {
-      /* El servidor cerró la conexión o hubo error */
-      if (g_running) {
-        /* Req. 4-1/2: borrar línea y mostrar aviso limpio */
-        printf("\r\033[K");
-        printf("[SISTEMA]: Conexion con el servidor perdida.\n");
-        fflush(stdout);
-        g_running = 0;
-      }
-      break;
-    }
-
-    /* Eliminar '\n' final para simplificar el parseo posterior */
-    buf[strcspn(buf, "\n")] = '\0';
-
-    /* ---------------------------------------------------------------
-     * Req. 5: parsear la respuesta con strtok_r (re-entrante / seguro
-     *         para multihilo, a diferencia de strtok).
-     * --------------------------------------------------------------- */
-    char tmp[BUFFER_SIZE];
-    strncpy(tmp, buf, BUFFER_SIZE - 1);
-    char *saveptr = NULL;
-    char *type = strtok_r(tmp, "|", &saveptr);
-
-    if (!type)
-      continue;
-
-    /* ------- Req. 4-1: borrar lo que el usuario estaba escribiendo -- */
-    printf("\r\033[K");
+  /* ------- Req. 4-1: borrar lo que el usuario estaba escribiendo -- */
+  printf("\r\033[K");
 
     /* ------- Req. 5: formatear según el tipo de respuesta ----------- */
 
@@ -197,6 +176,45 @@ static void *receiver_thread(void *arg) {
     print_prompt();
   }
 
+static void *receiver_thread(void *arg) {
+  (void)arg;
+
+  char buf[BUFFER_SIZE];
+  int buf_len = 0;
+
+  while (g_running) {
+    int bytes = recv(g_socket, buf + buf_len, BUFFER_SIZE - buf_len - 1, 0);
+
+    if (bytes <= 0) {
+      if (g_running) {
+        printf("\r\033[K");
+        printf("[SISTEMA]: Conexion con el servidor perdida.\n");
+        fflush(stdout);
+        g_running = 0;
+      }
+      break;
+    }
+
+    buf_len += bytes;
+    buf[buf_len] = '\0';
+
+    char *line_start = buf;
+    char *newline;
+    while ((newline = strchr(line_start, '\n')) != NULL) {
+      *newline = '\0';
+      if (strlen(line_start) > 0) {
+        process_server_message(line_start);
+      }
+      line_start = newline + 1;
+    }
+
+    int consumed = line_start - buf;
+    if (consumed > 0) {
+      memmove(buf, line_start, buf_len - consumed + 1);
+      buf_len -= consumed;
+    }
+  }
+
   return NULL;
 }
 
@@ -224,8 +242,8 @@ static void print_help(void) {
  * Rúbrica req. 3: traduce comandos /slash al protocolo TIPO|params\n.
  * ========================================================================= */
 static void writer_loop(void) {
-  char input[BUFFER_SIZE];
-  char packet[BUFFER_SIZE];
+  char input[INPUT_SIZE];
+  char packet[PACKET_SIZE];
 
   /* Imprimir prompt inicial */
   print_prompt();
@@ -263,6 +281,7 @@ static void writer_loop(void) {
     /* /all <mensaje>  →  BROADCAST|<usuario>|<mensaje>\n */
     if (strncmp(input, "/all ", 5) == 0) {
       char *message = input + 5;
+      sanitize_input(message);
       snprintf(packet, sizeof(packet), "BROADCAST|%s|%s\n", g_username,
                message);
       net_send(packet);
@@ -280,6 +299,7 @@ static void writer_loop(void) {
       *space = '\0';
       char *dest = rest;
       char *message = space + 1;
+      sanitize_input(message);
       snprintf(packet, sizeof(packet), "DIRECT|%s|%s|%s\n", g_username, dest,
                message);
       net_send(packet);
