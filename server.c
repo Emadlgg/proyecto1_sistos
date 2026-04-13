@@ -82,9 +82,9 @@ static void remove_client(int slot) {
 static void handle_register(int slot, const char *username, const char *ip) {
     pthread_mutex_lock(&clients_mutex);
 
-    if (username_exists(username)) {
+    if (username_exists(username) || ip_exists(ip)) {
         pthread_mutex_unlock(&clients_mutex);
-        send_msg(clients[slot].socket, "ERROR|401|Nombre de usuario ya registrado\n");
+        send_msg(clients[slot].socket, "ERROR|401|Nombre de usuario o dirección IP ya registrados\n");
         remove_client(slot);
         return;
     }
@@ -139,26 +139,22 @@ static void handle_whois(int slot, const char *target) {
     send_msg(clients[slot].socket, "ERROR|404|Usuario no encontrado\n");
 }
 
-static void handle_status(int slot, const char *username, const char *new_status) {
+static void handle_status(int slot, const char *new_status) {
     pthread_mutex_lock(&clients_mutex);
-    for (int i = 0; i < MAX_CLIENTS; i++) {
-        if (clients[i].active && strcmp(clients[i].username, username) == 0) {
-            clients[i].status = status_from_str(new_status);
-            pthread_mutex_unlock(&clients_mutex);
-            send_msg(clients[slot].socket, "OK|200|Status actualizado\n");
-            printf("[~] %s cambio status a %s\n", username, new_status);
-            return;
-        }
-    }
+    clients[slot].status = status_from_str(new_status);
+    char name[USERNAME_SIZE];
+    strncpy(name, clients[slot].username, USERNAME_SIZE - 1);
     pthread_mutex_unlock(&clients_mutex);
-    send_msg(clients[slot].socket, "ERROR|404|Usuario no encontrado\n");
+
+    send_msg(clients[slot].socket, "OK|200|Status actualizado\n");
+    printf("[~] %s cambio status a %s\n", name, new_status);
 }
 
-static void handle_broadcast(int slot, const char *origin, const char *message) {
+static void handle_broadcast(int slot, const char *message) {
     char buf[BUFFER_SIZE];
-    snprintf(buf, sizeof(buf), "MSG|%s|%s\n", origin, message);
 
     pthread_mutex_lock(&clients_mutex);
+    snprintf(buf, sizeof(buf), "MSG|%s|%s\n", clients[slot].username, message);
     for (int i = 0; i < MAX_CLIENTS; i++) {
         if (clients[i].active && i != slot)
             send_msg(clients[i].socket, buf);
@@ -168,11 +164,11 @@ static void handle_broadcast(int slot, const char *origin, const char *message) 
     send_msg(clients[slot].socket, "OK|200|Mensaje enviado\n");
 }
 
-static void handle_direct(int slot, const char *origin, const char *dest, const char *message) {
+static void handle_direct(int slot, const char *dest, const char *message) {
     char buf[BUFFER_SIZE];
-    snprintf(buf, sizeof(buf), "MSG|%s|%s\n", origin, message);
 
     pthread_mutex_lock(&clients_mutex);
+    snprintf(buf, sizeof(buf), "MSG|%s|%s\n", clients[slot].username, message);
     for (int i = 0; i < MAX_CLIENTS; i++) {
         if (clients[i].active && strcmp(clients[i].username, dest) == 0) {
             send_msg(clients[i].socket, buf);
@@ -220,20 +216,20 @@ static void process_message(int slot, char *buf) {
         if (target) handle_whois(slot, target);
 
     } else if (strcmp(type, "STATUS") == 0) {
-        char *username   = strtok(NULL, "|\n");
+        strtok(NULL, "|\n"); // Ignorar usuario enviado por cliente
         char *new_status = strtok(NULL, "|\n");
-        if (username && new_status) handle_status(slot, username, new_status);
+        if (new_status) handle_status(slot, new_status);
 
     } else if (strcmp(type, "BROADCAST") == 0) {
-        char *origin  = strtok(NULL, "|\n");
+        strtok(NULL, "|\n"); // Ignorar origen enviado por cliente
         char *message = strtok(NULL, "\n");
-        if (origin && message) handle_broadcast(slot, origin, message);
+        if (message) handle_broadcast(slot, message);
 
     } else if (strcmp(type, "DIRECT") == 0) {
-        char *origin  = strtok(NULL, "|\n");
+        strtok(NULL, "|\n"); // Ignorar origen enviado por cliente
         char *dest    = strtok(NULL, "|\n");
         char *message = strtok(NULL, "\n");
-        if (origin && dest && message) handle_direct(slot, origin, dest, message);
+        if (dest && message) handle_direct(slot, dest, message);
 
     } else {
         send_msg(clients[slot].socket, "ERROR|400|Tipo de mensaje desconocido\n");
@@ -245,10 +241,10 @@ static void *client_thread(void *arg) {
     free(arg);
 
     char buf[BUFFER_SIZE];
+    int  buf_len = 0;
 
     while (1) {
-        memset(buf, 0, BUFFER_SIZE);
-        int bytes = recv(clients[slot].socket, buf, BUFFER_SIZE - 1, 0);
+        int bytes = recv(clients[slot].socket, buf + buf_len, BUFFER_SIZE - buf_len - 1, 0);
 
         if (bytes <= 0) {
             pthread_mutex_lock(&clients_mutex);
@@ -260,7 +256,25 @@ static void *client_thread(void *arg) {
             break;
         }
 
-        process_message(slot, buf);
+        buf_len += bytes;
+        buf[buf_len] = '\0';
+
+        char *line_start = buf;
+        char *newline;
+        while ((newline = strchr(line_start, '\n')) != NULL) {
+            *newline = '\0';
+            if (strlen(line_start) > 0) {
+                process_message(slot, line_start);
+            }
+            line_start = newline + 1;
+        }
+
+        // Desplazar fragmentos incompletos al inicio del buffer
+        int consumed = line_start - buf;
+        if (consumed > 0) {
+            memmove(buf, line_start, buf_len - consumed + 1);
+            buf_len -= consumed;
+        }
 
         pthread_mutex_lock(&clients_mutex);
         int still_active = clients[slot].active;
