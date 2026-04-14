@@ -8,6 +8,8 @@
 #include <unistd.h>
 #include "raylib.h"
 
+#include <math.h>
+
 #define SCREEN_WIDTH  900
 #define SCREEN_HEIGHT 600
 #define MAX_MESSAGES  18
@@ -17,6 +19,13 @@
 #define PACKET_SIZE   (INPUT_SIZE + 128)
 
 #define MAX_SESSIONS  10
+
+// Paleta de colores Cyber (TRON/MATRIX vibe)
+#define C_BG      (Color){ 5, 5, 12, 255 }      // Negro-Azulado muy profundo
+#define C_CYAN    (Color){ 0, 255, 255, 255 }   // Cian Tron
+#define C_GREEN   (Color){ 0, 255, 65, 255 }    // Verde Matrix
+#define C_ORANGE  (Color){ 255, 140, 0, 255 }   // Naranja Neón
+#define C_GRID    (Color){ 0, 255, 255, 20 }    // Rejilla azul muy tenue
 
 typedef struct {
     char text[MSG_SIZE];
@@ -41,6 +50,31 @@ static pthread_mutex_t g_chat_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static char g_input_buffer[INPUT_SIZE] = { 0 };
 static int g_input_len = 0;
+
+static Sound g_snd_msg;
+static Sound g_snd_sys;
+
+// Generar un sonido de "blip" digital proceduramente (C pura)
+Sound GenCyberBeep(float freq, float duration) {
+    Wave wave = { 0 };
+    wave.frameCount = (int)(44100 * duration);
+    wave.sampleRate = 44100;
+    wave.sampleSize = 16;
+    wave.channels = 1;
+    wave.data = malloc(wave.frameCount * sizeof(short));
+    short *samples = (short *)wave.data;
+    for (int i = 0; i < wave.frameCount; i++) {
+        float t = (float)i / 44100.0f;
+        // Onda cuadrada suavizada para vibra digital
+        float val = sinf(2.0f * PI * freq * t) > 0 ? 0.8f : -0.8f;
+        // Envolvente de decaimiento lineal
+        float env = 1.0f - ((float)i / (float)wave.frameCount);
+        samples[i] = (short)(val * 3000.0f * env);
+    }
+    Sound snd = LoadSoundFromWave(wave);
+    free(wave.data); 
+    return snd;
+}
 
 void sanitize_input(char *s) {
     for (; *s; s++) if (*s == '|') *s = ' ';
@@ -77,7 +111,10 @@ void AddChatMessage(int session_idx, const char* text, Color color) {
     pthread_mutex_lock(&g_chat_mutex);
     ChatSession *s = &g_sessions[session_idx];
     
-    if (session_idx != g_current_session) s->has_unread = true;
+    if (session_idx != g_current_session) {
+        s->has_unread = true;
+        PlaySound(g_snd_msg);
+    }
 
     if (s->msg_count < MAX_MESSAGES) {
         strncpy(s->history[s->msg_count].text, text, MSG_SIZE - 1);
@@ -250,8 +287,20 @@ if (strstr(resp, "OK|201") == NULL) {
     pthread_create(&tid, NULL, gui_receiver_thread, NULL);
     pthread_detach(tid);
 
-    InitWindow(SCREEN_WIDTH, SCREEN_HEIGHT, "Proyecto 01 - Chat Multithread GUI");
-    SetTargetFPS(60);
+    InitWindow(SCREEN_WIDTH, SCREEN_HEIGHT, "PROTOTIPO - PROTOCOLO_SEGURIDAD_V1");
+    
+    // Inicializar audio de forma segura
+    InitAudioDevice();
+    bool audio_ready = IsAudioDeviceReady();
+    if (!audio_ready) {
+        fprintf(stderr, "[AVISO] No se detectó dispositivo de audio. Iniciando en modo silencioso.\n");
+    }
+
+    // Solo generar sonidos si el dispositivo está listo
+    if (audio_ready) {
+        g_snd_msg = GenCyberBeep(880.0f, 0.1f);
+        g_snd_sys = GenCyberBeep(440.0f, 0.05f);
+    }
 
     while (!WindowShouldClose() && g_running) {
         int key = GetCharPressed();
@@ -259,6 +308,7 @@ if (strstr(resp, "OK|201") == NULL) {
             if ((key >= 32) && (key <= 125) && (g_input_len < INPUT_SIZE - 1)) {
                 g_input_buffer[g_input_len++] = (char)key;
                 g_input_buffer[g_input_len] = '\0';
+                if (audio_ready) PlaySound(g_snd_sys);
             }
             key = GetCharPressed();
         }
@@ -267,9 +317,10 @@ if (strstr(resp, "OK|201") == NULL) {
         if (IsKeyPressed(KEY_ENTER) && g_input_len > 0) {
             char packet[PACKET_SIZE];
             sanitize_input(g_input_buffer);
+            if (audio_ready) PlaySound(g_snd_sys);
 
             if (g_input_buffer[0] == '/') {
-                // Comandos globales
+                // ... (resto del código de comandos igual)
                 if (strncmp(g_input_buffer, "/all ", 5) == 0) {
                     snprintf(packet, sizeof(packet), "BROADCAST|%s|%s\n", g_username, g_input_buffer + 5);
                     net_send(packet);
@@ -284,8 +335,8 @@ if (strstr(resp, "OK|201") == NULL) {
                         int sid = CreateSession(rest);
                         if (sid != -1) {
                             char local_msg[MSG_SIZE];
-                            snprintf(local_msg, sizeof(local_msg), "[Yo -> %s]: %s", rest, space + 1);
-                            AddChatMessage(sid, local_msg, LIGHTGRAY);
+                            snprintf(local_msg, sizeof(local_msg), ">> [OUTGOING]: %s", space + 1);
+                            AddChatMessage(sid, local_msg, C_CYAN);
                         }
                     }
                 } else if (strncmp(g_input_buffer, "/status ", 8) == 0) {
@@ -302,21 +353,19 @@ if (strstr(resp, "OK|201") == NULL) {
                     g_running = false;
                 }
             } else {
-                // Envío contextual según pestaña
+                // Envío contextual
                 if (g_current_session == 0) {
-                    // Estamos en GENERAL -> Broadcast
                     snprintf(packet, sizeof(packet), "BROADCAST|%s|%s\n", g_username, g_input_buffer);
                     net_send(packet);
                     char local_msg[MSG_SIZE];
-                    snprintf(local_msg, sizeof(local_msg), "[Yo]: %s", g_input_buffer);
-                    AddChatMessage(0, local_msg, LIGHTGRAY);
+                    snprintf(local_msg, sizeof(local_msg), ">> [GLOBAL]: %s", g_input_buffer);
+                    AddChatMessage(0, local_msg, GRAY);
                 } else {
-                    // Estamos en una pestaña privada -> Direct
                     snprintf(packet, sizeof(packet), "DIRECT|%s|%s|%s\n", g_username, g_sessions[g_current_session].name, g_input_buffer);
                     net_send(packet);
                     char local_msg[MSG_SIZE];
-                    snprintf(local_msg, sizeof(local_msg), "[Yo]: %s", g_input_buffer);
-                    AddChatMessage(g_current_session, local_msg, LIGHTGRAY);
+                    snprintf(local_msg, sizeof(local_msg), ">> [DIRECT]: %s", g_input_buffer);
+                    AddChatMessage(g_current_session, local_msg, GRAY);
                 }
             }
             memset(g_input_buffer, 0, INPUT_SIZE);
@@ -324,49 +373,57 @@ if (strstr(resp, "OK|201") == NULL) {
         }
 
         BeginDrawing();
-            ClearBackground(DARKGRAY);
+            // ... (resto del código de dibujo igual)
+            ClearBackground(C_BG);
             
-            // Dibujar pestañas
+            // 1. Dibujar Rejilla sutil (The Grid)
+            for (int i = 0; i < SCREEN_WIDTH; i += 40) DrawLine(i, 0, i, SCREEN_HEIGHT, C_GRID);
+            for (int i = 0; i < SCREEN_HEIGHT; i += 40) DrawLine(0, i, SCREEN_WIDTH, i, C_GRID);
+
+            // 2. Dibujar pestañas Estilo Terminal
             float tab_x = 20;
             for (int i = 0; i < MAX_SESSIONS; i++) {
                 if (!g_sessions[i].active) continue;
 
-                float text_w = MeasureText(g_sessions[i].name, 15);
-                Rectangle tab_rect = { tab_x, 5, text_w + 20, 25 };
+                char tab_text[128];
+                snprintf(tab_text, sizeof(tab_text), "[ %s ]", g_sessions[i].name);
+                float text_w = MeasureText(tab_text, 16);
+                Rectangle tab_rect = { tab_x, 5, text_w + 10, 25 };
                 
-                // Detectar click en pestaña
                 if (CheckCollisionPointRec(GetMousePosition(), tab_rect)) {
                     if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
                         g_current_session = i;
                         g_sessions[i].has_unread = false;
+                        if (audio_ready) PlaySound(g_snd_sys);
                     }
                 }
 
-                Color tab_color = (i == g_current_session) ? LIGHTGRAY : GRAY;
-                DrawRectangleRec(tab_rect, tab_color);
-                DrawRectangleLinesEx(tab_rect, 1, BLACK);
+                if (i == g_current_session) {
+                    DrawRectangleRec(tab_rect, (Color){ 0, 255, 255, 40 });
+                    DrawRectangleLinesEx(tab_rect, 1, C_CYAN);
+                }
                 
-                Color text_color = BLACK;
-                if (g_sessions[i].has_unread && i != g_current_session) text_color = RED;
+                Color text_color = (i == g_current_session) ? C_CYAN : GRAY;
+                if (g_sessions[i].has_unread && i != g_current_session) text_color = C_ORANGE;
                 
-                DrawText(g_sessions[i].name, tab_x + 10, 10, 15, text_color);
-                tab_x += text_w + 25;
+                DrawText(tab_text, tab_x + 5, 10, 16, text_color);
+                tab_x += text_w + 15;
             }
 
-            // Barra de comandos rápidos (Mejorada para legibilidad)
-            DrawRectangle(20, 35, SCREEN_WIDTH - 40, 25, (Color){ 30, 30, 30, 255 }); // Negro suave
-            DrawRectangleLines(20, 35, SCREEN_WIDTH - 40, 25, DARKBLUE);            // Borde azul
+            // 3. Barra de comandos (Cyber Style)
+            DrawRectangle(20, 35, SCREEN_WIDTH - 40, 25, (Color){ 0, 0, 0, 200 });
+            DrawRectangleLinesEx((Rectangle){ 20, 35, SCREEN_WIDTH - 40, 25 }, 1, C_CYAN);
             
-            DrawText("COMANDOS:", 30, 40, 16, GOLD);
-            DrawText("/list", 125, 40, 16, RAYWHITE);
-            DrawText("/whois <user>", 180, 40, 16, RAYWHITE);
-            DrawText("/status <tipo>", 305, 40, 16, RAYWHITE);
-            DrawText("/exit", 425, 40, 16, RAYWHITE);
-            DrawText("|  GENERAL: Broadcast  |  PRIVADO: Mensaje Directo", 485, 40, 16, SKYBLUE);
+            DrawText(">_ COMMANDS:", 30, 40, 16, C_GREEN);
+            DrawText("/list", 135, 40, 16, RAYWHITE);
+            DrawText("/whois", 190, 40, 16, RAYWHITE);
+            DrawText("/status", 255, 40, 16, RAYWHITE);
+            DrawText("/exit", 325, 40, 16, RAYWHITE);
+            DrawText("|  ACTIVE_NODE: BROADCAST", 400, 40, 16, C_CYAN);
 
-            // Area de chat (ajustada para dar espacio a la barra)
-            DrawRectangle(20, 65, SCREEN_WIDTH - 40, SCREEN_HEIGHT - 145, BLACK);
-            DrawRectangleLines(20, 65, SCREEN_WIDTH - 40, SCREEN_HEIGHT - 145, LIGHTGRAY);
+            // 4. Area de chat
+            DrawRectangle(20, 65, SCREEN_WIDTH - 40, SCREEN_HEIGHT - 145, (Color){ 0, 0, 0, 180 });
+            DrawRectangleLinesEx((Rectangle){ 20, 65, SCREEN_WIDTH - 40, SCREEN_HEIGHT - 145 }, 2, C_CYAN);
 
             pthread_mutex_lock(&g_chat_mutex);
             ChatSession *curr = &g_sessions[g_current_session];
@@ -375,16 +432,31 @@ if (strstr(resp, "OK|201") == NULL) {
             }
             pthread_mutex_unlock(&g_chat_mutex);
 
-            DrawRectangle(20, SCREEN_HEIGHT - 60, SCREEN_WIDTH - 40, 40, RAYWHITE);
-            DrawText(g_input_buffer, 30, SCREEN_HEIGHT - 50, 20, BLACK);
+            // 5. Input Field
+            DrawRectangle(20, SCREEN_HEIGHT - 60, SCREEN_WIDTH - 40, 40, (Color){ 0, 30, 30, 255 });
+            DrawRectangleLinesEx((Rectangle){ 20, SCREEN_HEIGHT - 60, SCREEN_WIDTH - 40, 40 }, 1, C_CYAN);
+            DrawText("SYSTEM@CORE:~$ ", 30, SCREEN_HEIGHT - 50, 20, C_GREEN);
+            DrawText(g_input_buffer, 30 + MeasureText("SYSTEM@CORE:~$ ", 20), SCREEN_HEIGHT - 50, 20, RAYWHITE);
             
             if (((int)(GetTime() * 2) % 2) == 0) {
-                DrawRectangle(30 + MeasureText(g_input_buffer, 20), SCREEN_HEIGHT - 50, 10, 20, DARKGRAY);
+                float cur_x = 30 + MeasureText("SYSTEM@CORE:~$ ", 20) + MeasureText(g_input_buffer, 20);
+                DrawRectangle(cur_x, SCREEN_HEIGHT - 50, 12, 20, C_GREEN);
             }
+
+            // 6. Efecto de Scanlines (CRT vibe)
+            for (int i = 0; i < SCREEN_HEIGHT; i += 4) {
+                DrawLine(0, i, SCREEN_WIDTH, i, (Color){ 0, 0, 0, 25 });
+            }
+
         EndDrawing();
     }
 
     CloseWindow();
+    if (audio_ready) {
+        UnloadSound(g_snd_msg);
+        UnloadSound(g_snd_sys);
+    }
+    CloseAudioDevice();
     if (g_socket != -1) close(g_socket);
     return 0;
 }
