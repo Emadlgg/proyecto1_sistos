@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -116,40 +117,51 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "Uso: %s <usuario> <IP> <puerto>\n", argv[0]);
         return 1;
     }
+strncpy(g_username, argv[1], 63);
+sanitize_input(g_username);
 
-    strncpy(g_username, argv[1], 63);
-    const char *server_ip = argv[2];
-    int port = atoi(argv[3]);
+const char *server_ip = argv[2];
+int port = atoi(argv[3]);
 
-    // Conexión Síncrona Inicial
-    g_socket = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    
-    if (inet_pton(AF_INET, server_ip, &addr.sin_addr) <= 0) {
-        fprintf(stderr, "[ERROR] IP invalida\n");
-        return 1;
+g_socket = socket(AF_INET, SOCK_STREAM, 0);
+struct sockaddr_in addr;
+memset(&addr, 0, sizeof(addr));
+addr.sin_family = AF_INET;
+addr.sin_port = htons(port);
+
+if (inet_pton(AF_INET, server_ip, &addr.sin_addr) <= 0) {
+    fprintf(stderr, "[ERROR] IP invalida\n");
+    return 1;
+}
+
+if (connect(g_socket, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+    perror("[ERROR] No se pudo conectar al servidor");
+    return 1;
+}
+
+char reg[128];
+snprintf(reg, sizeof(reg), "REGISTER|%s\n", g_username);
+send(g_socket, reg, strlen(reg), 0);
+
+
+char resp[BUFFER_SIZE];
+int total_bytes = 0;
+memset(resp, 0, BUFFER_SIZE);
+while (total_bytes < BUFFER_SIZE - 1) {
+    int b = recv(g_socket, resp + total_bytes, 1, 0); 
+    if (b <= 0) break;
+    if (resp[total_bytes] == '\n') {
+        resp[total_bytes] = '\0';
+        break;
     }
+    total_bytes++;
+}
 
-    if (connect(g_socket, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        perror("[ERROR] No se pudo conectar al servidor");
-        return 1;
-    }
-
-    char reg[128];
-    snprintf(reg, sizeof(reg), "REGISTER|%s\n", g_username);
-    send(g_socket, reg, strlen(reg), 0);
-
-    char resp[BUFFER_SIZE];
-    int b = recv(g_socket, resp, sizeof(resp)-1, 0);
-    if (b <= 0 || strstr(resp, "OK|201") == NULL) {
-        fprintf(stderr, "[ERROR] Registro fallido o duplicado: %s\n", resp);
-        close(g_socket);
-        return 1;
-    }
-
+if (strstr(resp, "OK|201") == NULL) {
+    fprintf(stderr, "[ERROR] Registro fallido o duplicado: %s\n", resp);
+    close(g_socket);
+    return 1;
+}
     pthread_t tid;
     pthread_create(&tid, NULL, gui_receiver_thread, NULL);
     pthread_detach(tid);
