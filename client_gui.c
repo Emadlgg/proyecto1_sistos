@@ -10,7 +10,7 @@
 
 #define SCREEN_WIDTH  900
 #define SCREEN_HEIGHT 600
-#define MAX_MESSAGES  22
+#define MAX_MESSAGES  19
 #define MSG_SIZE      256
 #define INPUT_SIZE    128
 #define BUFFER_SIZE   1024
@@ -63,22 +63,44 @@ static void process_server_message_gui(char *msg) {
 
     if (strcmp(type, "MSG") == 0) {
         char *origin = strtok_r(NULL, "|", &saveptr);
-        char *message = strtok_r(NULL, "", &saveptr);
-        if (origin && message) {
+        // saveptr apunta al inicio del mensaje tras el segundo '|'
+        if (origin && saveptr) {
             char display[MSG_SIZE];
-            snprintf(display, sizeof(display), "[%s]: %s", origin, message);
+            snprintf(display, sizeof(display), "[%s]: %s", origin, saveptr);
             AddChatMessage(display, RAYWHITE);
         }
     } else if (strcmp(type, "OK") == 0) {
-        strtok_r(NULL, "|", &saveptr);
-        char *desc = strtok_r(NULL, "|", &saveptr);
-        if (desc) AddChatMessage(desc, SKYBLUE);
+        strtok_r(NULL, "|", &saveptr); // Saltar codigo
+        if (saveptr) AddChatMessage(saveptr, SKYBLUE);
     } else if (strcmp(type, "ERROR") == 0) {
-        strtok_r(NULL, "|", &saveptr);
-        char *desc = strtok_r(NULL, "|", &saveptr);
-        if (desc) AddChatMessage(desc, RED);
+        char *code_str = strtok_r(NULL, "|", &saveptr);
+        int code = code_str ? atoi(code_str) : 0;
+        Color err_color = (code >= 500) ? RED : ORANGE;
+        if (saveptr) AddChatMessage(saveptr, err_color);
     } else if (strcmp(type, "LIST_RESP") == 0) {
-        AddChatMessage("--- Lista de usuarios actualizada ---", GOLD);
+        AddChatMessage("--- Usuarios Conectados ---", GOLD);
+        char *user_info = strtok_r(NULL, "|", &saveptr);
+        while (user_info) {
+            char display[MSG_SIZE];
+            char *colon = strchr(user_info, ':');
+            if (colon) {
+                *colon = '\0';
+                snprintf(display, sizeof(display), "  - %s (%s)", user_info, colon + 1);
+            } else {
+                snprintf(display, sizeof(display), "  - %s", user_info);
+            }
+            AddChatMessage(display, GOLD);
+            user_info = strtok_r(NULL, "|", &saveptr);
+        }
+    } else if (strcmp(type, "WHOIS_RESP") == 0) {
+        char *user = strtok_r(NULL, "|", &saveptr);
+        char *ip = strtok_r(NULL, "|", &saveptr);
+        char *status = strtok_r(NULL, "|", &saveptr);
+        if (user && ip && status) {
+            char display[MSG_SIZE];
+            snprintf(display, sizeof(display), "[INFO] %s | IP: %s | Status: %s", user, ip, status);
+            AddChatMessage(display, GREEN);
+        }
     }
 }
 
@@ -201,6 +223,9 @@ if (strstr(resp, "OK|201") == NULL) {
                     net_send(packet);
                 } else if (strcmp(g_input_buffer, "/list") == 0) {
                     net_send("LIST\n");
+                } else if (strncmp(g_input_buffer, "/whois ", 7) == 0) {
+                    snprintf(packet, sizeof(packet), "WHOIS|%s\n", g_input_buffer + 7);
+                    net_send(packet);
                 } else if (strcmp(g_input_buffer, "/exit") == 0) {
                     snprintf(packet, sizeof(packet), "DISCONNECT|%s\n", g_username);
                     net_send(packet);
